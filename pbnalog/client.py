@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import time
@@ -88,6 +89,28 @@ def _needs_captcha(resp: httpx.Response) -> bool:
     if resp.status_code == 200 and "captcha" not in resp.text[:2000].lower():
         return False
     return "captcha" in resp.text.lower()
+
+
+def _captcha_token_from(text: str) -> str | None:
+    """Ответ captcha-proc.json: при успехе строка-токен (в кавычках JSON или без).
+
+    Сообщение об ошибке ({"ERRORS": ...}) иногда приходит и с кодом 200: его нельзя принимать
+    за токен, иначе клиент «проходит» капчу и тут же снова получает её, пока не кончатся попытки.
+    """
+    raw = text.strip()
+    if not raw:
+        return None
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        value = raw
+    if not isinstance(value, str):
+        log.info("captcha-proc: ответ не токен: %s", raw[:200])
+        return None
+    value = value.strip()
+    if not value or any(ch in value for ch in " <>{}"):
+        return None
+    return value
 
 
 class PbNalogClient:
@@ -178,8 +201,9 @@ class PbNalogClient:
         resp = await self._request("POST", "/captcha-proc.json",
                                    data={"captcha": answer, "captchaToken": captcha_token})
         if resp.status_code != 200:
+            log.info("captcha-proc: HTTP %d %s", resp.status_code, resp.text[:200])
             return None
-        return resp.text.strip().strip('"') or None
+        return _captcha_token_from(resp.text)
 
     async def solve_captcha(self) -> str:
         if self.solver is None:

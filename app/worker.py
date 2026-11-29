@@ -6,7 +6,7 @@ from arq import cron
 from arq.connections import RedisSettings
 
 from .captcha import RedisCaptchaBroker
-from .checks import CheckRunner
+from .checks import CheckRunner, fail_unfinished
 from .config import settings
 from .db import create_tables, make_engine, make_sessionmaker
 from .main import default_sources
@@ -15,6 +15,8 @@ from .main import default_sources
 async def startup(ctx: dict) -> None:
     ctx["engine"] = make_engine(settings.database_url)
     await create_tables(ctx["engine"])
+    # Воркер один (max_tries=1): незавершённые проверки после его перезапуска уже не продолжатся.
+    await fail_unfinished(make_sessionmaker(ctx["engine"]), include_queued=False)
     ctx["sources"] = default_sources()
     ctx["runner"] = CheckRunner(make_sessionmaker(ctx["engine"]), ctx["sources"],
                                 RedisCaptchaBroker(ctx["redis"]), settings.captcha_timeout)

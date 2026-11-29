@@ -42,7 +42,9 @@ class MemoryCaptchaBroker:
         return item[0] if item else None
 
     async def answer(self, check_id: int, text: str) -> bool:
-        item = self._waiting.get(check_id)
+        # Ответ принимается один раз: картинку сразу убираем, чтобы кабинет не показал
+        # её снова, пока воркер отправляет ответ на сайт (и, если цифры неверные, берёт новую).
+        item = self._waiting.pop(check_id, None)
         if not item or item[1].done():
             return False
         item[1].set_result(text)
@@ -72,7 +74,8 @@ class RedisCaptchaBroker:
         return await self.redis.get(f"captcha:{check_id}:img")
 
     async def answer(self, check_id: int, text: str) -> bool:
-        if not await self.redis.exists(f"captcha:{check_id}:img"):
+        # delete атомарен: из двух одновременных ответов пройдёт только первый.
+        if not await self.redis.delete(f"captcha:{check_id}:img"):
             return False
         ans_key = f"captcha:{check_id}:ans"
         await self.redis.rpush(ans_key, text)

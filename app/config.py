@@ -2,6 +2,34 @@
 
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
+
+
+def load_env_file(path: str | Path = ".env") -> int:
+    """Подхватывает .env из текущей папки при локальном запуске (uvicorn, start.bat).
+
+    В Docker переменные уже заданы через env_file, а уже заданные переменные окружения
+    файл не перекрывает. Возвращает число загруженных переменных.
+    """
+    path = Path(path)
+    if not path.is_file():
+        return 0
+    loaded = 0
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.removeprefix("export ").split("=", 1)
+        key, value = key.strip(), value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        if key and value and key not in os.environ:  # пустое значение = не задано
+            os.environ[key] = value
+            loaded += 1
+    return loaded
+
+
+load_env_file()
 
 
 @dataclass(frozen=True)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from .captcha import CaptchaBroker
@@ -29,6 +30,21 @@ class CheckRunner:
             await db.commit()
 
     async def run(self, check_id: int) -> None:
+        try:
+            await self._run(check_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            # Без этого проверка навсегда осталась бы «Выполняется» (например, сбой БД).
+            log.exception("проверка %s упала", check_id)
+            async with self.sessionmaker() as db:
+                check = await db.get(Check, check_id)
+                if check is not None and check.status not in CheckStatus.FINISHED:
+                    check.status, check.error = CheckStatus.ERROR, f"Сбой проверки: {type(e).__name__}"
+                    check.finished_at = utcnow()
+                    await db.commit()
+
+    async def _run(self, check_id: int) -> None:
         async with self.sessionmaker() as db:
             check = await db.get(Check, check_id)
             query = check.query
@@ -77,6 +93,20 @@ class CheckRunner:
                 check.error = "Ни один источник не ответил"
             check.finished_at = utcnow()
             await db.commit()
+
+
+async def fail_unfinished(sessionmaker: async_sessionmaker, *, include_queued: bool = True,
+                          reason: str = "Проверка прервана перезапуском сервера, запустите её снова") -> int:
+    """Проверки, оставшиеся «в работе» после перезапуска: их задачи уже никто не выполнит.
+
+    В очереди Redis ждущие проверки переживают перезапуск воркера, их не трогаем (include_queued=False).
+    """
+    statuses = [CheckStatus.RUNNING, CheckStatus.CAPTCHA] + ([CheckStatus.QUEUED] if include_queued else [])
+    async with sessionmaker() as db:
+        result = await db.execute(update(Check).where(Check.status.in_(statuses))
+                                  .values(status=CheckStatus.ERROR, error=reason, finished_at=utcnow()))
+        await db.commit()
+        return result.rowcount or 0
 
 
 def format_status(status: str) -> str:

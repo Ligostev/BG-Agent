@@ -108,3 +108,12 @@ def test_not_found_and_invalid_input():
         run(go("7707083893"))
     with pytest.raises(ValueError):
         run(go("7707083894"))
+
+
+def test_captcha_token_parsing():
+    from pbnalog.client import _captcha_token_from
+    assert _captcha_token_from('"PB-OK"') == "PB-OK"
+    assert _captcha_token_from("PB-OK\n") == "PB-OK"
+    assert _captcha_token_from('{"ERRORS": {"captcha": ["Неверные цифры"]}}') is None
+    assert _captcha_token_from('""') is None
+    assert _captcha_token_from("<html>captcha</html>") is None

@@ -109,3 +109,116 @@ def test_bot_api_with_captcha(tmp_path):
         # тот же telegram_id видит свою историю, другой нет
         assert [x["id"] for x in c.get("/api/checks", headers=bot).json()] == [check_id]
         assert c.get("/api/checks", headers={**bot, "X-Telegram-Id": "43"}).json() == []
+
+
+class TwoCaptchas:
+    """Первые цифры «неверные»: источник просит капчу второй раз, как pb.nalog.ru."""
+    name, title = "fns", "ФНС"
+
+    def __init__(self):
+        self.answers = []
+
+    async def fetch(self, ctx: SourceContext) -> SourceData:
+        self.answers.append(await ctx.ask_captcha(b"PNG1"))
+        self.answers.append(await ctx.ask_captcha(b"PNG2"))
+        return SourceData(found=True, identity={"title": "ПАО СБЕРБАНК", "inn": INN})
+
+
+def test_second_captcha_after_wrong_answer(tmp_path):
+    src = TwoCaptchas()
+    with make_client(tmp_path, [src]) as c:
+        register(c)
+        check_id = c.post("/api/checks", json={"query": INN}).json()["id"]
+        wait_status(c, check_id, {"captcha"})
+        body = c.get(f"/checks/{check_id}/body").text
+        assert 'name="answer"' in body and "hx-get" not in body   # ждём ввода, опрос стоит
+        assert c.post(f"/checks/{check_id}/captcha", data={"answer": "111"}).status_code == 200
+        for _ in range(100):
+            if c.get(f"/api/checks/{check_id}/captcha").status_code == 200:
+                break
+            c.portal.call(asyncio.sleep, 0.05)
+        assert c.get(f"/api/checks/{check_id}/captcha").content == b"PNG2"
+        assert c.get(f"/api/checks/{check_id}").json()["status"] == "captcha"
+        assert 'name="answer"' in c.get(f"/checks/{check_id}").text
+        assert c.post(f"/api/checks/{check_id}/captcha", json={"answer": "222"}).json() == {"ok": True}
+        assert wait_status(c, check_id, {"done"})["title"] == "ПАО СБЕРБАНК"
+        assert src.answers == ["111", "222"]
+
+
+def test_body_polls_while_captcha_answer_is_checked(tmp_path):
+    from app.captcha import MemoryCaptchaBroker
+
+    class NoImage(MemoryCaptchaBroker):
+        async def image(self, check_id):
+            return None
+
+    settings = Settings(database_url=f"sqlite+aiosqlite:///{tmp_path}/t.db", redis_url="", captcha_timeout=5)
+    with TestClient(create_app(settings, sources=[FakeFns(captcha=True)], captcha=NoImage())) as c:
+        register(c)
+        check_id = c.post("/api/checks", json={"query": INN}).json()["id"]
+        wait_status(c, check_id, {"captcha"})
+        body = c.get(f"/checks/{check_id}/body").text
+        assert "Проверяем ответ" in body and "hx-get" in body and 'name="answer"' not in body
+
+
+class BadSummary:
+    name, title = "fns", "ФНС"
+
+    async def fetch(self, ctx: SourceContext) -> SourceData:
+        return SourceData(found=True, summary=[1])   # сломанный источник: ошибка вне try
+
+
+def test_unexpected_runner_error_finishes_check(tmp_path):
+    with make_client(tmp_path, [BadSummary()]) as c:
+        register(c)
+        check_id = c.post("/api/checks", json={"query": INN}).json()["id"]
+        data = wait_status(c, check_id, {"done", "error"})
+        assert data["status"] == "error" and "Сбой проверки" in data["error"]
+
+
+def test_unfinished_checks_fail_after_restart(tmp_path):
+    with make_client(tmp_path, [FakeFns(captcha=True)]) as c:
+        register(c)
+        check_id = c.post("/api/checks", json={"query": INN}).json()["id"]
+        wait_status(c, check_id, {"captcha"})
+    with make_client(tmp_path, [FakeFns()]) as c:
+        c.post("/login", data={"email": "a@example.com", "password": "password1"})
+        data = c.get(f"/api/checks/{check_id}").json()
+        assert data["status"] == "error" and "перезапуском" in data["error"]
+
+
+def test_default_secret_key_refused_with_secure_cookie(tmp_path):
+    with pytest.raises(RuntimeError):
+        create_app(Settings(database_url=f"sqlite+aiosqlite:///{tmp_path}/t.db", secret_key="dev-secret",
+                            cookie_secure=True), sources=[])
+
+
+def test_load_env_file(tmp_path, monkeypatch):
+    from app.config import load_env_file
+    env = tmp_path / ".env"
+    env.write_text('# комментарий\nBGT_A=1\nexport BGT_B="два"\nBGT_C=\nBGT_D=old\n', encoding="utf-8")
+    monkeypatch.setenv("BGT_D", "keep")
+    for k in ("BGT_A", "BGT_B", "BGT_C"):
+        monkeypatch.delenv(k, raising=False)
+    assert load_env_file(env) == 2
+    import os
+    assert (os.environ["BGT_A"], os.environ["BGT_B"], os.environ["BGT_D"]) == ("1", "два", "keep")
+    assert "BGT_C" not in os.environ
+    for k in ("BGT_A", "BGT_B"):
+        monkeypatch.delenv(k)
+
+
+def test_memory_broker_takes_one_answer():
+    from app.captcha import MemoryCaptchaBroker
+
+    async def scenario():
+        broker = MemoryCaptchaBroker()
+        task = asyncio.create_task(broker.ask(1, b"PNG", 5))
+        await asyncio.sleep(0)
+        assert await broker.image(1) == b"PNG"
+        assert await broker.answer(1, "111") is True
+        assert await broker.image(1) is None          # кабинет больше не покажет эту картинку
+        assert await broker.answer(1, "222") is False  # второй ответ на ту же капчу не принят
+        assert await task == "111"
+
+    asyncio.run(scenario())
