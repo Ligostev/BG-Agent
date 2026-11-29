@@ -1,24 +1,21 @@
-"""Открытые данные ФНС: дисквалифицированные лица и налоговые правонарушения."""
+"""Открытые данные ФНС: дисквалифицированные лица, налоговые правонарушения и налоговый профиль."""
 
 from __future__ import annotations
 
 import asyncio
-import os
 import re
 from datetime import date
-from pathlib import Path
 
-from fnsdata import DisqualifiedRegistry, OpenDataset, TaxOffenceIndex, build_taxoffence_index
+from fnsdata import DisqualifiedRegistry, OpenDataError, OpenDataset, OpenDataStore
+from fnsdata.profile import INTERPRETERS, offences, rub, tax_profile
+from fnsdata.sync import DATASETS, default_dir, enabled_keys
 
 from . import SourceContext, SourceData
 from .parties import related_parties, subject
 
 DISQUALIFIED = "7707329152-registerdisqualified"
 TAXOFFENCE = "7707329152-taxoffence"
-
-
-def default_dir() -> str:
-    return os.environ.get("FNS_OPENDATA_DIR", "./data/fns-opendata")
+TAXOFFENCE_KEY = "taxoffence"
 
 
 def _subject(ctx: SourceContext) -> tuple[dict, str]:
@@ -108,42 +105,93 @@ class DisqualifiedSource:
         await self.dataset.aclose()
 
 
+def _loaded_note(store: OpenDataStore, key: str) -> list[tuple[str, str]]:
+    """Пометка, если последняя загрузка набора не удалась (показываем данные прошлой версии)."""
+    last = store.last_attempt(key)
+    if last and last.get("status") == "error":
+        return [("Внимание", f"последнее обновление набора не удалось ({last['finished_at'][:10]}), "
+                             "показана прошлая версия")]
+    return []
+
+
+def _when(date: str | None) -> str:
+    return f"{date[8:10]}.{date[5:7]}.{date[:4]}" if date and len(date) >= 10 else (date or "")
+
+
 class TaxOffenceSource:
-    """Штрафы за налоговые правонарушения (НК РФ) по данным ФНС за прошлый год."""
+    """Штрафы за налоговые правонарушения (НК РФ) по данным ФНС за прошлый год.
+
+    Набор загружается заранее (python -m fnsdata sync), проверка читает локальную базу."""
     name = "taxoffence"
     title = "ФНС: налоговые правонарушения"
 
-    def __init__(self, dataset: OpenDataset | None = None):
-        self.dataset = dataset or OpenDataset(TAXOFFENCE, default_dir())
-        self._build_lock = asyncio.Lock()
-
-    async def index(self) -> TaxOffenceIndex:
-        path = await self.dataset.path()
-        index = TaxOffenceIndex(Path(path).with_suffix(".db"))
-        async with self._build_lock:
-            if not await asyncio.to_thread(index.is_current, path):
-                await asyncio.to_thread(build_taxoffence_index, path, index.db_path)
-        return index
+    def __init__(self, store: OpenDataStore | None = None):
+        self.store = store or OpenDataStore(default_dir())
 
     async def fetch(self, ctx: SourceContext) -> SourceData:
         _, inn = _subject(ctx)
         if len(inn) != 10:
             return SourceData(found=False)  # набор только по организациям
-        index = await self.index()
-        found = await asyncio.to_thread(index.find, inn)
-        total = sum(r.fine for r in found)
-        when = max((r.doc_date or "" for r in found), default="")
-        if found:
+        found = await asyncio.to_thread(self.store.find, TAXOFFENCE_KEY, inn)
+        if found is None:
+            raise OpenDataError("набор ФНС о налоговых правонарушениях ещё не загружен "
+                                "(python -m fnsdata sync taxoffence)")
+        total, when, docs = offences(found)
+        if docs:
             verdict = f"Штрафы за налоговые правонарушения: {total:,.0f} ₽".replace(",", " ")
         else:
             verdict = "Налоговых правонарушений в сведениях ФНС нет"
         rows = [("Итог", verdict)]
         if when:
-            rows.append(("Сведения на", when[:10]))
-        rows += _stale(self.dataset)
-        data = {"flagged": bool(found and total > 0), "verdict": verdict, "total_fine": total,
-                "records": [r.__dict__ for r in found], "source": self.dataset.source_url()}
+            rows.append(("Сведения на", _when(when)))
+        rows += _loaded_note(self.store, TAXOFFENCE_KEY)
+        v = self.store.version(TAXOFFENCE_KEY)
+        data = {"flagged": bool(docs and total > 0), "verdict": verdict, "total_fine": total,
+                "records": docs, "source": v.url if v else None}
         return SourceData(found=True, summary=rows, data=data)
 
-    async def aclose(self) -> None:
-        await self.dataset.aclose()
+
+class TaxProfileSource:
+    """Сведения ФНС из открытых данных вместо pb.nalog.ru: недоимка, уплаченные налоги,
+    численность, налоговый режим, доходы и расходы (и реестр МСП, если он включён)."""
+    name = "fns_tax"
+    title = "ФНС: налоги, численность, режим (открытые данные)"
+
+    def __init__(self, store: OpenDataStore | None = None, keys: list[str] | None = None):
+        self.store = store or OpenDataStore(default_dir())
+        self.keys = [k for k in (keys or enabled_keys()) if k in INTERPRETERS]
+
+    async def fetch(self, ctx: SourceContext) -> SourceData:
+        _, inn = _subject(ctx)
+        # Все наборы, кроме реестра МСП, — только по организациям.
+        keys = self.keys if len(inn) == 10 else [k for k in self.keys if k == "rsmp"]
+        if not keys:
+            return SourceData(found=False)
+        parts = await asyncio.to_thread(tax_profile, self.store, inn, keys)
+        loaded = [p for p in parts if p.loaded]
+        if not loaded:
+            raise OpenDataError("открытые данные ФНС ещё не загружены (python -m fnsdata sync)")
+        debt = next((p for p in loaded if p.key == "debtam"), None)
+        arrears = debt.data["total"] if debt else 0.0
+        if debt is None:
+            verdict = "Сведения ФНС из открытых данных"
+        elif arrears > 0:
+            verdict = f"Задолженность по налогам: {rub(arrears)}"
+        else:
+            verdict = "Задолженности по налогам в сведениях ФНС нет"
+        rows: list[tuple[str, str]] = []
+        for p in loaded:
+            rows += p.rows
+            rows += _loaded_note(self.store, p.key)
+        dates = sorted({p.date for p in loaded if p.date})
+        if dates:
+            rows.append(("Сведения на", ", ".join(_when(d) for d in dates)))
+        missing = [DATASETS[p.key].title for p in parts if not p.loaded]
+        if missing:
+            rows.append(("Не загружены наборы", "; ".join(missing)))
+        data = {"flagged": arrears > 0, "verdict": verdict,
+                "parts": {p.key: {"date": p.date, **p.data} for p in loaded},
+                "missing": [p.key for p in parts if not p.loaded],
+                "versions": {p.key: (v.url if (v := self.store.version(p.key)) else None)
+                             for p in loaded}}
+        return SourceData(found=True, summary=rows, data=data)

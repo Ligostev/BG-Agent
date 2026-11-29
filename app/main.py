@@ -27,7 +27,7 @@ def default_sources() -> list[Source]:
     from .sources.accblock import AccountBlocksSource
     from .sources.bankrot import BankruptcySource
     from .sources.fns import FnsSource
-    from .sources.fns_opendata import DisqualifiedSource, TaxOffenceSource
+    from .sources.fns_opendata import DisqualifiedSource, TaxOffenceSource, TaxProfileSource
     from .sources.koap1928 import Koap1928Source
     sources: list[Source] = []
     if os.environ.get("DADATA_API_KEY"):
@@ -35,6 +35,8 @@ def default_sources() -> list[Source]:
         sources.append(DaDataSource())  # основной источник карточки, идёт первым
     if os.environ.get("PBNALOG_MODE", "always").strip().lower() != "off":
         sources.append(FnsSource())
+    # Сведения ФНС из открытых данных, загруженных заранее (python -m fnsdata sync): без капчи.
+    sources.append(TaxProfileSource())
     return [*sources, AccountBlocksSource(), BankruptcySource(), Koap1928Source(),
             DisqualifiedSource(), TaxOffenceSource()]
 

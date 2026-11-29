@@ -9,8 +9,7 @@ import httpx
 
 from app.sources import SourceContext, SourceData
 from app.sources.fns_opendata import DISQUALIFIED, TAXOFFENCE, DisqualifiedSource, TaxOffenceSource
-from fnsdata import (DisqualifiedRegistry, OpenDataset, TaxOffenceIndex, build_taxoffence_index,
-                     find_data_url, parse_disqualified)
+from fnsdata import DisqualifiedRegistry, OpenDataStore, OpenDataset, find_data_url, parse_disqualified
 
 SUBJ = "7707083893"
 DIR = "500100732259"
@@ -128,24 +127,27 @@ def test_dataset_falls_back_to_old_copy(tmp_path):
     assert first == again and "503" in reason
 
 
-def test_taxoffence_index_and_source(tmp_path):
+def test_taxoffence_source_reads_store(tmp_path):
     archive = tmp_path / "t.zip"
     archive.write_bytes(taxoffence_zip())
-    db = tmp_path / "t.db"
-    assert build_taxoffence_index(archive, db) == 2
-    idx = TaxOffenceIndex(db)
-    assert idx.is_current(archive) and idx.find(SUBJ)[0].fine == 12500.5
+    store = OpenDataStore(tmp_path / "store")
+    assert store.build("taxoffence", TAXOFFENCE, archive,
+                       "https://file.nalog.ru/opendata/x/data-20261101-structure-20220321.zip") == 2
 
-    async def run(query, previous):
-        src = TaxOffenceSource(dataset(TAXOFFENCE, tmp_path / "cache", FakeNalog()))
-        try:
-            return await src.fetch(SourceContext(query=query, ask_captcha=None, previous=previous))
-        finally:
-            await src.aclose()
+    def run(query, previous, st=store):
+        return asyncio.run(TaxOffenceSource(st).fetch(
+            SourceContext(query=query, ask_captcha=None, previous=previous)))
 
-    out = asyncio.run(run(SUBJ, {"fns": FNS}))
+    out = run(SUBJ, {"fns": FNS})
     assert out.data["flagged"] and out.data["total_fine"] == 12500.5
     assert out.summary[0] == ("Итог", "Штрафы за налоговые правонарушения: 12 500 ₽")
-    clean = asyncio.run(run("7707049388", {}))
+    assert ("Сведения на", "31.05.2026") in out.summary
+    clean = run("7707049388", {})
     assert not clean.data["flagged"]
-    assert not asyncio.run(run(DIR, {})).found  # физлица в наборе нет
+    assert not run(DIR, {}).found  # физлица в наборе нет
+    try:
+        run(SUBJ, {}, OpenDataStore(tmp_path / "empty"))
+    except Exception as e:
+        assert "не загружен" in str(e)
+    else:
+        raise AssertionError("незагруженный набор должен давать ошибку, а не «чисто»")

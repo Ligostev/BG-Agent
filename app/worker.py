@@ -42,9 +42,21 @@ async def crm_reminders(ctx: dict) -> dict:
             await close()
 
 
+async def fns_opendata_sync(ctx: dict) -> list[dict]:
+    """Раз в сутки: новые версии наборов открытых данных ФНС (обычно версия не менялась)."""
+    import asyncio
+    from dataclasses import asdict
+
+    from fnsdata.sync import sync_enabled
+    # Разбор архива — синхронный код на минуты и часы, держим его вне цикла событий воркера.
+    return [asdict(r) for r in await asyncio.to_thread(sync_enabled)]
+
+
 class WorkerSettings:
     functions = [run_check]
-    cron_jobs = [cron(crm_reminders, minute=set(range(0, 60, 5)), run_at_startup=True)]
+    cron_jobs = [cron(crm_reminders, minute=set(range(0, 60, 5)), run_at_startup=True),
+                 # 01:10 UTC = 04:10 МСК; первый разбор большого набора идёт долго.
+                 cron(fns_opendata_sync, hour=1, minute=10, timeout=6 * 3600, unique=True)]
     on_startup = startup
     on_shutdown = shutdown
     redis_settings = RedisSettings.from_dsn(settings.redis_url or "redis://localhost:6379")
