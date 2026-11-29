@@ -118,11 +118,19 @@ async def checks_create(request: Request, query: str = Form(), user: User = Depe
     return go(f"/checks/{check.id}")
 
 
+async def captcha_ready(request: Request, check: Check) -> bool:
+    """Картинка капчи действительно ждёт ответа (а не уже отправлена или ещё не готова)."""
+    if check.status != CheckStatus.CAPTCHA:
+        return False
+    return await request.app.state.captcha.image(check.id) is not None
+
+
 @router.get("/checks/{check_id}")
 async def check_page(check_id: int, request: Request, user: User = Depends(web_user),
                      db: AsyncSession = Depends(get_db)):
     check = await own_check(check_id, user, db)
-    return render(request, "check.html", user=user, check=check)
+    return render(request, "check.html", user=user, check=check,
+                  captcha_ready=await captcha_ready(request, check))
 
 
 @router.get("/checks/{check_id}/body")
@@ -130,7 +138,7 @@ async def check_body(check_id: int, request: Request, user: User = Depends(web_u
                      db: AsyncSession = Depends(get_db)):
     """Фрагмент страницы проверки, который HTMX опрашивает, пока проверка идёт."""
     check = await own_check(check_id, user, db)
-    return render(request, "_check_body.html", check=check)
+    return render(request, "_check_body.html", check=check, captcha_ready=await captcha_ready(request, check))
 
 
 @router.post("/checks/{check_id}/captcha")

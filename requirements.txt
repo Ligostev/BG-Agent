@@ -12,3 +12,5 @@ aiosqlite>=0.20
 arq>=0.26
 openpyxl>=3.1
 snowballstemmer>=2.2
+# База часовых поясов для zoneinfo (Europe/Moscow) на Windows, где своей нет.
+tzdata>=2024

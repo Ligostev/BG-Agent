@@ -108,3 +108,58 @@ def test_not_found_and_invalid_input():
         run(go("7707083893"))
     with pytest.raises(ValueError):
         run(go("7707083894"))
+
+
+def test_captcha_token_parsing():
+    from pbnalog.client import _captcha_token_from
+    assert _captcha_token_from('"PB-OK"') == "PB-OK"
+    assert _captcha_token_from("PB-OK\n") == "PB-OK"
+    assert _captcha_token_from('{"ERRORS": {"captcha": ["Неверные цифры"]}}') is None
+    assert _captcha_token_from('""') is None
+    assert _captcha_token_from("<html>captcha</html>") is None
+
+
+class SessionCaptchaSite(FakeSite):
+    """Как настоящий сайт: в сессии живёт только последняя выданная капча.
+
+    Если открыть новую капчу, пока на старую ещё не ответили, верный ответ на старую
+    отклоняется как «неверные цифры».
+    """
+
+    def __init__(self):
+        super().__init__(captcha_on_search=True)
+        self.issued = 0
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/captcha-dialog.html":
+            self.issued += 1
+            return httpx.Response(200, text=f'<img src="/static/captcha.bin?a=CAP-{self.issued}">')
+        if path == "/static/captcha.bin":
+            return httpx.Response(200, content=request.url.params["a"].encode())  # «цифры» = токен
+        if path == "/captcha-proc.json":
+            form = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
+            self.calls.append((path, form))
+            current = f"CAP-{self.issued}"
+            if form["captchaToken"] == current and form["captcha"] == current:
+                return httpx.Response(200, text='"PB-OK"')
+            return httpx.Response(400, json={"ERRORS": {"captcha": ["Неверные цифры"]}})
+        return super().__call__(request)
+
+
+def test_concurrent_checks_do_not_invalidate_each_others_captcha():
+    site = SessionCaptchaSite()
+
+    async def user_types(image: bytes) -> str:
+        await asyncio.sleep(0.05)          # человек вводит цифры верно, но не мгновенно
+        return image.decode()
+
+    async def go():
+        async with make_client(site, solver=user_types) as pb:
+            return await asyncio.gather(pb.lookup("1027700132195"), pb.lookup("7707083893"))
+
+    a, b = run(go())
+    assert a["card"] and b["card"]
+    # одна капча на обе проверки, ни одного «неверно» при верном вводе
+    answers = [f for p, f in site.calls if p == "/captcha-proc.json"]
+    assert len(answers) == 1

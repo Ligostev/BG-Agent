@@ -16,7 +16,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from . import api, crm_web, tenders_web, web
 from .captcha import CaptchaBroker, MemoryCaptchaBroker, RedisCaptchaBroker
-from .checks import CheckRunner
+from .checks import CheckRunner, fail_unfinished
 from .config import Settings, settings as default_settings
 from .db import create_tables, make_engine, make_sessionmaker
 from .deps import LoginRequired
@@ -42,6 +42,9 @@ def default_sources() -> list[Source]:
 def create_app(settings: Settings | None = None, sources: list[Source] | None = None,
                captcha: CaptchaBroker | None = None) -> FastAPI:
     settings = settings or default_settings
+    if settings.cookie_secure and settings.secret_key in ("", "dev-secret"):
+        # На сервере (COOKIE_SECURE=1) ключ по умолчанию позволил бы подделать вход под любым сотрудником.
+        raise RuntimeError("SECRET_KEY не задан: укажите случайный ключ в .env")
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -60,6 +63,8 @@ def create_app(settings: Settings | None = None, sources: list[Source] | None = 
             async def enqueue(check_id: int) -> None:
                 await pool.enqueue_job("run_check", check_id)
         else:
+            # Проверки живут в этом процессе: всё, что не доделано до перезапуска, уже не доделается.
+            await fail_unfinished(app.state.sessionmaker)
             app.state.captcha = captcha or MemoryCaptchaBroker()
             runner = CheckRunner(app.state.sessionmaker, app.state.sources,
                                  app.state.captcha, settings.captcha_timeout)

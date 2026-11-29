@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from fastapi import Depends, Header, HTTPException, Request
-from sqlalchemy import or_, select, update
+from sqlalchemy import or_, select
 from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -93,11 +93,7 @@ async def can_see_check(db: AsyncSession, user: User, check: Check) -> bool:
 
 
 async def answer_captcha(request: Request, db: AsyncSession, check: Check, answer: str) -> bool:
-    if not await request.app.state.captcha.answer(check.id, answer.strip()):
-        return False
-    # Сразу снимаем статус, чтобы страница не показала старую капчу ещё раз. Только если
-    # проверка всё ещё ждёт капчу: иначе можно затереть уже записанный воркером DONE.
-    await db.execute(update(Check).where(Check.id == check.id, Check.status == CheckStatus.CAPTCHA)
-                     .values(status=CheckStatus.RUNNING))
-    await db.commit()
-    return True
+    # Статус в БД здесь не трогаем: его ведёт воркер. Раньше тут ставили RUNNING, и если
+    # воркер успевал получить следующую капчу (цифры неверные), её статус CAPTCHA затирался,
+    # а проверка висела до таймаута. Картинку брокер убирает сам, страница это видит.
+    return await request.app.state.captcha.answer(check.id, answer.strip())

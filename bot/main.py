@@ -79,6 +79,8 @@ def build_dispatcher(checker: CompanyChecker, solver: ChatCaptchaSolver) -> Disp
 
 async def main() -> None:
     logging.basicConfig(level=logging.INFO)
+    from app.config import load_env_file
+    load_env_file()  # BOT_TOKEN и остальное из .env при локальном запуске
     bot = Bot(os.environ["BOT_TOKEN"], default=DefaultBotProperties(parse_mode="HTML"))
     solver = ChatCaptchaSolver(bot)
     fssp_solver = solver.with_caption("Сайт ФССП просит капчу. Пришлите символы с картинки.")
