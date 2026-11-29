@@ -133,6 +133,7 @@ class PbNalogClient:
         self._http = http or httpx.AsyncClient(
             base_url=BASE_URL, headers=DEFAULT_HEADERS, timeout=timeout, follow_redirects=True)
         self._lock = asyncio.Lock()
+        self._captcha_lock = asyncio.Lock()
         self._last_request = 0.0
         self._captcha_token = ""   # pbCaptchaToken, переиспользуем пока сайт его принимает
 
@@ -169,7 +170,7 @@ class PbNalogClient:
             if captcha and _needs_captcha(resp):
                 if attempt == self.max_captcha_attempts:
                     break
-                self._captcha_token = await self.solve_captcha()
+                await self._renew_captcha_token(data.get("pbCaptchaToken", ""))
                 continue
             if resp.status_code != 200:
                 raise PbNalogError(f"{path}: HTTP {resp.status_code}: {resp.text[:300]}")
@@ -204,6 +205,17 @@ class PbNalogClient:
             log.info("captcha-proc: HTTP %d %s", resp.status_code, resp.text[:200])
             return None
         return _captcha_token_from(resp.text)
+
+    async def _renew_captcha_token(self, rejected: str) -> None:
+        """Одна капча за раз на сессию: сайт помнит только последнюю выданную.
+
+        Если две проверки одновременно откроют по капче, верный ответ на первую сайт
+        отклонит как неверный. Поэтому вторая ждёт, пока решат первую, и берёт её токен.
+        """
+        async with self._captcha_lock:
+            if self._captcha_token and self._captcha_token != rejected:
+                return  # пока ждали, капчу уже решили для другой проверки
+            self._captcha_token = await self.solve_captcha()
 
     async def solve_captcha(self) -> str:
         if self.solver is None:
