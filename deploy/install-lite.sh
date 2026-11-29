@@ -141,9 +141,35 @@ OnCalendar=*:0/5
 [Install]
 WantedBy=timers.target
 UNIT
+# Открытые данные ФНС (недоимки, налоги, численность, режимы): раз в сутки проверяем новые версии.
+grep -q '^FNS_OPENDATA_DIR=' "$HOME_DIR/env" || echo "FNS_OPENDATA_DIR=$HOME_DIR/data/fns-opendata" >> "$HOME_DIR/env"
+cat > /etc/systemd/system/bg-agent-fnsdata.service <<UNIT
+[Unit]
+Description=BG-Agent: загрузка открытых данных ФНС
+
+[Service]
+Type=oneshot
+User=bg
+WorkingDirectory=$SRC
+EnvironmentFile=$HOME_DIR/env
+Nice=10
+ExecStart=$HOME_DIR/venv/bin/python -m fnsdata sync
+UNIT
+cat > /etc/systemd/system/bg-agent-fnsdata.timer <<UNIT
+[Unit]
+Description=BG-Agent: открытые данные ФНС каждую ночь
+
+[Timer]
+OnCalendar=*-*-* 04:10:00 Europe/Moscow
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIT
 systemctl daemon-reload
 systemctl enable -q bg-agent
-systemctl enable -q --now bg-agent-tenders.timer bg-agent-embed.timer bg-agent-reminders.timer
+systemctl enable -q --now bg-agent-tenders.timer bg-agent-embed.timer bg-agent-reminders.timer \
+  bg-agent-fnsdata.timer
 systemctl restart bg-agent
 
 echo "== HTTPS"
