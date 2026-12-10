@@ -13,8 +13,8 @@ from sqlalchemy.orm import selectinload
 from .crm import client_checks, client_title, fill_from_checks, log, set_stage
 from .crm_tasks import MSK, aware, parse_date, parse_due
 from .deps import create_check, get_db, normalize_query, staff_user
-from .models import (STAFF_ROLES, Activity, BankStatus, Client, Contact, Deal, DealBank, DealStage, Task, User,
-                     utcnow)
+from .models import (STAFF_ROLES, Activity, BankStatus, Client, Contact, Deal, DealBank, DealStage, StatementReport,
+                     Task, User, utcnow)
 from .tenders_web import _float, money
 from .web import go, render
 
@@ -98,6 +98,11 @@ async def get_deal(db: AsyncSession, user: User, deal_id: int) -> Deal:
     if deal is None or not can_see(user, deal.client):
         raise HTTPException(404, "Сделка не найдена")
     return deal
+
+
+async def client_statements(db: AsyncSession, client: Client) -> list[StatementReport]:
+    q = select(StatementReport).where(StatementReport.client_id == client.id).order_by(StatementReport.id.desc())
+    return list((await db.execute(q.limit(20))).scalars())
 
 
 async def activities(db: AsyncSession, client_id: int, deal_id: int | None = None) -> list[Activity]:
@@ -282,7 +287,8 @@ async def client_page(client_id: int, request: Request, user: User = Depends(sta
         await db.commit()
     return render(request, "crm_client.html", **ctx(
         user=user, client=client, checks=await client_checks(db, client), log=await activities(db, client.id),
-        tasks=await open_tasks(db, Task.client_id == client.id), staff=await staff_list(db)))
+        tasks=await open_tasks(db, Task.client_id == client.id), staff=await staff_list(db),
+        statements=await client_statements(db, client)))
 
 
 @router.post("/clients/{client_id}")

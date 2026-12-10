@@ -89,6 +89,24 @@
   {% endif %}
 </div>
 
+<div class="card" id="statements">
+  <h3 style="margin-top:0">Банковские выписки</h3>
+  {% if statements %}
+  <table>
+    {% for x in statements %}
+    <tr><td style="width:auto"><a href="/crm/statements/{{ x.id }}">{{ x.filename }}</a></td>
+      <td>{{ x.date_from.strftime("%d.%m.%Y") if x.date_from else "" }} — {{ x.date_to.strftime("%d.%m.%Y") if x.date_to else "" }}</td>
+      <td class="num">{{ money(x.revenue) }}</td></tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="muted">Выписок ещё не загружали.</p>{% endif %}
+  <form method="post" action="/crm/statements" enctype="multipart/form-data" style="margin-top:10px">
+    <input type="hidden" name="client_id" value="{{ client.id }}">
+    <div class="row" style="align-items:center"><input type="file" name="files" accept=".txt,.xlsx,.xlsm,.csv,.pdf" multiple required>
+      <button type="submit" style="flex:0">Проанализировать</button></div>
+  </form>
+</div>
+
 <div class="card" id="log">
   <h3 style="margin-top:0">Журнал</h3>
   <form method="post" action="/crm/clients/{{ client.id }}/notes">

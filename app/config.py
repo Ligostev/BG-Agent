@@ -32,6 +32,8 @@ class Settings:
     # Адрес кабинета для ссылок в напоминаниях; по умолчанию https://<DOMAIN>.
     public_url: str = field(default_factory=lambda: (os.environ.get("PUBLIC_URL") or (
         f"https://{os.environ['DOMAIN']}" if os.environ.get("DOMAIN") else "")).rstrip("/"))
+    # Сколько дней хранить анализы банковских выписок (персональные и финансовые данные клиентов).
+    statements_keep_days: int = field(default_factory=lambda: int(os.environ.get("STATEMENTS_KEEP_DAYS", "180")))
 
 
 settings = Settings()

@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}Анализ выписок{% endblock %}
+{% block content %}
+<div class="card">
+  <h2 style="margin-top:0">Анализ банковской выписки{% if client %}: <a href="/crm/clients/{{ client.id }}">{{ client_title(client) }}</a>{% endif %}</h2>
+  <p class="muted">Форматы: выгрузка для 1С (txt), Excel (xlsx), CSV и PDF с текстом. Сканы пока не распознаём.
+    Выписка обрабатывается только на нашем сервере, сам файл не сохраняется, отчёт хранится {{ keep_days }} дн.</p>
+  <form method="post" action="/crm/statements" enctype="multipart/form-data" class="grid">
+    <label>Файлы выписки (можно несколько: разные счета или периоды, повторы уберём) <input type="file" name="files" accept=".txt,.xlsx,.xlsm,.csv,.pdf" multiple required></label>
+    <div class="row">
+      <label>Клиент
+        <select name="client_id" style="width:100%">
+          <option value="">— определить по ИНН из выписки —</option>
+          {% for c in clients %}<option value="{{ c.id }}"{% if client and client.id == c.id %} selected{% endif %}>{{ client_title(c) }}</option>{% endfor %}
+        </select></label>
+      <label>ИНН владельца счёта <input type="text" name="owner_inn" placeholder="если его нет в файле" inputmode="numeric"></label>
+    </div>
+    <button type="submit">Проанализировать</button>
+    {% if error %}<p class="error">{{ error }}</p>{% endif %}
+  </form>
+</div>
+<div class="card">
+  <h3 style="margin-top:0">Загруженные выписки</h3>
+  {% if reports %}
+  <table>
+    <tr><th style="width:auto">Клиент</th><th style="width:auto">Период</th><th class="num" style="width:auto">Выручка</th><th style="width:auto">Риски</th><th style="width:auto">Загружена</th></tr>
+    {% for x in reports %}
+    {% set bad = x.data.flags | selectattr("level", "ne", "info") | list %}
+    <tr>
+      <td><a href="/crm/statements/{{ x.id }}">{{ client_title(x.client) if x.client else (x.owner_name or x.owner_inn or x.filename) }}</a>
+        <div class="muted">{{ x.filename }}</div></td>
+      <td>{{ x.date_from.strftime("%d.%m.%Y") if x.date_from else "" }} — {{ x.date_to.strftime("%d.%m.%Y") if x.date_to else "" }}</td>
+      <td class="num">{{ money(x.revenue) }}</td>
+      <td>{% if bad %}<span class="r-{{ 'error' if bad | selectattr('level', 'eq', 'bad') | list else 'warn' }}">{{ bad | length }}</span>{% else %}<span class="r-found">нет</span>{% endif %}</td>
+      <td class="muted">{{ x.created_at | msk("%d.%m.%Y %H:%M") }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="muted">Выписок пока нет.</p>{% endif %}
+</div>
+{% endblock %}

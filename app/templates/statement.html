@@ -1,0 +1,99 @@
+{% extends "base.html" %}
+{% block title %}Выписка: {{ title }}{% endblock %}
+{% block wrapclass %} wide{% endblock %}
+{% block content %}
+{% set m = r.metrics %}
+{% macro pct(x) %}{{ "%.1f" | format(x * 100) | replace(".", ",") }}%{% endmacro %}
+<div class="card">
+  <h2 style="margin-top:0">{% if row.client %}<a href="/crm/clients/{{ row.client.id }}">{{ title }}</a>{% else %}{{ title }}{% endif %}</h2>
+  <p class="muted">{% if r.owner.inn %}ИНН {{ r.owner.inn }} · {% endif %}{% if r.owner.accounts %}счёт {{ r.owner.accounts | join(", ") }} · {% endif %}
+    период {{ row.date_from.strftime("%d.%m.%Y") if row.date_from else "?" }} — {{ row.date_to.strftime("%d.%m.%Y") if row.date_to else "?" }}
+    ({{ r.period.months }} мес.) · {{ r.totals.count }} операций · файл {{ row.filename }}</p>
+  <div class="row">
+    <a href="/crm/statements/{{ row.id }}/excel">Скачать Excel</a>
+    {% if not row.client %}<span class="muted">Клиент не найден по ИНН: заведите его в CRM и загрузите выписку из карточки.</span>{% endif %}
+  </div>
+</div>
+
+<div class="card">
+  <h3 style="margin-top:0">Итог</h3>
+  <table>
+    <tr><th>Чистая выручка</th><td class="num">{{ money(m.revenue) }}</td><td class="muted">поступления от покупателей и эквайринг, без кредитов, возвратов и своих счетов</td></tr>
+    <tr><th>Среднемесячная выручка</th><td class="num">{{ money(m.avg_month_revenue) }}</td><td class="muted">по полным месяцам, последние {{ r.limit.months }}</td></tr>
+    <tr><th>Поступления / списания</th><td class="num">{{ money(r.totals.in) }} / {{ money(r.totals.out) }}</td><td class="muted">разница {{ money(r.totals.diff) if r.totals.diff else "0 ₽" }}{% if r.totals.duplicates %}, повторов из разных файлов пропущено: {{ r.totals.duplicates }}{% endif %}</td></tr>
+    {% if r.balance.opening is not none %}<tr><th>Остаток на начало / конец</th><td class="num">{{ money(r.balance.opening) }} / {{ money(r.balance.closing) }}</td><td></td></tr>{% endif %}
+    <tr><th>Налоги и взносы</th><td class="num">{{ pct(m.tax_share_out) }}</td><td class="muted">от списаний</td></tr>
+    <tr><th>Кредитная нагрузка</th><td class="num">{{ pct(m.loan_load) }}</td><td class="muted">погашения кредитов и займов от выручки</td></tr>
+    <tr><th>Покупателей</th><td class="num">{{ m.buyers_count }}</td><td class="muted">крупнейший даёт {{ pct(m.top_buyer_share) }} выручки</td></tr>
+    <tr><th>Ориентир овердрафта</th><td class="num"><b>{{ money(r.limit.overdraft) }}</b></td><td class="muted">{{ "%g" | format(r.limit.overdraft_k * 100) }}% среднемесячной выручки</td></tr>
+    <tr><th>Ориентир оборотного кредита</th><td class="num"><b>{{ money(r.limit.credit) }}</b></td><td class="muted">{{ "%g" | format(r.limit.credit_k) | replace(".", ",") }} среднемесячной выручки за вычетом текущих платежей по кредитам за полгода. Первичная оценка, у каждого банка своя методика.</td></tr>
+  </table>
+</div>
+
+<div class="card">
+  <h3 style="margin-top:0">Признаки риска</h3>
+  {% if r.flags %}
+  <table>
+    {% for f in r.flags %}
+    <tr><td style="width:120px"><span class="badge r-{{ {'bad': 'error', 'warn': 'warn', 'info': 'info'}[f.level] }}">{{ levels[f.level] }}</span></td>
+      <td><b>{{ f.title }}</b><div class="muted">{{ f.detail }}</div></td></tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="r-found">Явных признаков риска не нашли.</p>{% endif %}
+</div>
+
+<div class="card">
+  <h3 style="margin-top:0">Обороты по месяцам</h3>
+  <table>
+    <tr><th style="width:auto">Месяц</th><th style="width:40%">Поступления / списания</th><th class="num" style="width:auto">Выручка</th><th class="num" style="width:auto">Налоги</th><th class="num" style="width:auto">Зарплата</th><th class="num" style="width:auto">Кредиты</th></tr>
+    {% for x in r.monthly %}
+    <tr><td>{{ x.month }}</td>
+      <td><div class="bar" style="width:{{ (x.in / peak * 100) | round(1) }}%" title="{{ money(x.in) }}"></div>
+        <div class="bar" style="width:{{ (x.out / peak * 100) | round(1) }}%; background:var(--muted); margin-top:3px" title="{{ money(x.out) }}"></div>
+        <span class="muted" style="font-size:13px">{{ money(x.in) }} / {{ money(x.out) }}</span></td>
+      <td class="num">{{ money(x.revenue) }}</td><td class="num">{{ money(x.tax) }}</td>
+      <td class="num">{{ money(x.salary) }}</td><td class="num">{{ money(x.loans) }}</td></tr>
+    {% endfor %}
+  </table>
+</div>
+
+<div class="card">
+  <h3 style="margin-top:0">Статьи</h3>
+  <table>
+    {% for c in r.categories %}
+    <tr><td style="width:auto">{{ c.title }}</td><td class="num">{{ money(c.sum) }}</td><td class="muted num">{{ c.count }} оп.</td></tr>
+    {% endfor %}
+  </table>
+</div>
+
+{% for block, rows in [("Покупатели (без эквайринга)", r.buyers), ("Поставщики", r.suppliers)] %}
+<div class="card">
+  <h3 style="margin-top:0">{{ block }}</h3>
+  {% if rows %}
+  <table>
+    {% for x in rows %}
+    <tr><td style="width:auto">{{ x.name }}{% if x.inn %}<div class="muted">ИНН {{ x.inn }}</div>{% endif %}</td>
+      <td class="num">{{ money(x.sum) }}</td><td class="num">{{ pct(x.share) }}</td><td class="muted num">{{ x.count }} оп.</td>
+      <td>{% if x.inn %}<form method="post" action="/checks"><input type="hidden" name="query" value="{{ x.inn }}">
+        <button class="link" type="submit">Проверить</button></form>{% endif %}</td></tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="muted">Нет.</p>{% endif %}
+</div>
+{% endfor %}
+
+<div class="card">
+  <details><summary><b>Все операции ({{ r.totals.count }})</b></summary>
+  <table style="font-size:13px; margin-top:8px">
+    {% for t in r.txns %}
+    <tr><td style="width:90px">{{ t.date }}</td>
+      <td class="num {{ 'r-found' if t.incoming else '' }}" style="width:auto">{{ '+' if t.incoming else '−' }}{{ money(t.amount) }}</td>
+      <td style="width:auto">{{ t.party }}{% if t.party_inn %}<div class="muted">ИНН {{ t.party_inn }}</div>{% endif %}</td>
+      <td style="width:auto"><span class="badge">{{ cat_titles.get(t.category, t.category) }}</span><div class="muted">{{ t.purpose }}</div></td></tr>
+    {% endfor %}
+  </table></details>
+</div>
+
+<form method="post" action="/crm/statements/{{ row.id }}/delete" style="margin:16px 0">
+  <button class="link" type="submit">Удалить анализ</button></form>
+{% endblock %}

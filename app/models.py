@@ -275,3 +275,30 @@ class Task(Base):
     client: Mapped[Client | None] = relationship()
     deal: Mapped[Deal | None] = relationship()
     assignee: Mapped[User | None] = relationship(foreign_keys=[assignee_id])
+
+
+class StatementReport(Base):
+    """Анализ банковской выписки клиента (пакет statements).
+
+    Сам файл не храним: только итог анализа и разобранные операции, чтобы показать отчёт
+    и выгрузить Excel. Запись удаляется через STATEMENTS_KEEP_DAYS дней (152-ФЗ: не держим
+    данные дольше, чем нужно для сделки).
+    """
+
+    __tablename__ = "statement_reports"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    client_id: Mapped[int | None] = mapped_column(ForeignKey("clients.id"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)      # кто загрузил
+    filename: Mapped[str] = mapped_column(String(255))
+    fmt: Mapped[str] = mapped_column(String(8))
+    owner_inn: Mapped[str | None] = mapped_column(String(12), index=True)
+    owner_name: Mapped[str | None] = mapped_column(String(500))
+    date_from: Mapped[date | None] = mapped_column(Date)
+    date_to: Mapped[date | None] = mapped_column(Date)
+    revenue: Mapped[float | None] = mapped_column(Float)
+    data: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+    client: Mapped[Client | None] = relationship()
+    user: Mapped[User] = relationship()
